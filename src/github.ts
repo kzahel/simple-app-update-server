@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { channelsFor } from "./channels.js";
 import {
   type SignedCompatibility,
@@ -303,14 +305,74 @@ export async function fetchSimpleReleases(
   return { latest, freshNotes };
 }
 
-/** Fetch an exact manifest/signature pair from one immutable GitHub release. */
+/** Read a locally hosted exact manifest/signature pair for one channel without reserializing bytes. */
+export function loadLocalArtifactManifest(
+  product: ProductConfig,
+  channel = "stable",
+): ArtifactManifestFetchResult | null {
+  const artifactManifest = product.artifactManifest;
+  if (!artifactManifest?.localDir) {
+    throw new Error(
+      `${product.id} has no localDir artifactManifest configuration`,
+    );
+  }
+  const channelDir = path.join(artifactManifest.localDir, "channels", channel);
+  const manifestPath = path.join(channelDir, artifactManifest.manifestAsset);
+  const signaturePath = path.join(channelDir, artifactManifest.signatureAsset);
+  if (!fs.existsSync(manifestPath) || !fs.existsSync(signaturePath)) {
+    return null;
+  }
+  const mStat = fs.statSync(manifestPath);
+  const sStat = fs.statSync(signaturePath);
+  if (
+    !mStat.isFile() ||
+    !sStat.isFile() ||
+    mStat.size <= 0 ||
+    sStat.size <= 0 ||
+    mStat.size > MAX_ARTIFACT_MANIFEST_BYTES ||
+    sStat.size > MAX_ARTIFACT_MANIFEST_BYTES
+  ) {
+    throw new Error(
+      `${product.id}/${channel}: invalid local artifact manifest size`,
+    );
+  }
+  const manifest = fs.readFileSync(manifestPath);
+  const signature = fs.readFileSync(signaturePath);
+  const parsed = JSON.parse(manifest.toString("utf8")) as {
+    version?: unknown;
+    publishedAt?: unknown;
+  };
+  if (typeof parsed.version !== "string" || !isValidVersion(parsed.version)) {
+    throw new Error(
+      `${product.id}/${channel}: invalid version in local manifest`,
+    );
+  }
+  const pub_date =
+    typeof parsed.publishedAt === "string" && parsed.publishedAt.length > 0
+      ? parsed.publishedAt
+      : mStat.mtime.toISOString();
+  return {
+    latest: {
+      version: parsed.version,
+      pub_date,
+      manifest: manifest.toString("base64"),
+      signature: signature.toString("base64"),
+    },
+  };
+}
+
+/** Fetch an exact manifest/signature pair from one immutable GitHub release (or localDir). */
 export async function fetchArtifactManifestRelease(
   product: ProductConfig,
   githubToken: string,
+  channel = "stable",
 ): Promise<ArtifactManifestFetchResult | null> {
   const artifactManifest = product.artifactManifest;
   if (!artifactManifest) {
     throw new Error(`${product.id} has no artifactManifest configuration`);
+  }
+  if (artifactManifest.localDir) {
+    return loadLocalArtifactManifest(product, channel);
   }
   const headers = makeHeaders(product, githubToken);
   const response = await fetch(

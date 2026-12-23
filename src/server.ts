@@ -3,9 +3,9 @@ import * as http from "node:http";
 import { AnalyticsLogger, parseStatistics } from "./analytics.js";
 import { Cache } from "./cache.js";
 import {
+  automaticInstallAllowed,
   channelCacheNamespace,
   channelsFor,
-  automaticInstallAllowed,
   selectChannel,
   stateKey,
 } from "./channels.js";
@@ -111,15 +111,19 @@ for (const product of products) {
     const notesStore = new NotesStore(`${productDir}/notes-cache.json`);
 
     if (product.artifactManifest) {
+      const ttlMs = product.artifactManifest.localDir
+        ? 1_000
+        : config.cacheTtlMs;
       const cache = new Cache<ArtifactManifestRelease>(
         async () => {
           const result = await fetchArtifactManifestRelease(
             product,
             config.githubToken,
+            channel,
           );
           return result?.latest ?? null;
         },
-        config.cacheTtlMs,
+        ttlMs,
         `${productDir}/artifact-manifest-cache.json`,
       );
       productStates.set(stateKey(product, channel), {
@@ -225,7 +229,11 @@ async function handleTauriUpdateCheck(
   );
   const automaticInstall =
     trial?.automaticInstall ??
-    automaticInstallAllowed(channelsFor(state.product)[state.channel], target, arch);
+    automaticInstallAllowed(
+      channelsFor(state.product)[state.channel],
+      target,
+      arch,
+    );
   res.setHeader("X-Automatic-Install", automaticInstall ? "true" : "false");
   const latest = trial ?? (await state.cache.get());
   if (!latest) {
@@ -332,21 +340,39 @@ async function handleArtifactManifestCheck(
   arch?: string,
   currentVersion?: string,
 ): Promise<void> {
-  const latest = await state.cache.get();
+  const latest = state.product.artifactManifest?.localDir
+    ? ((
+        await fetchArtifactManifestRelease(
+          state.product,
+          config.githubToken,
+          state.channel,
+        )
+      )?.latest ?? null)
+    : await state.cache.get();
   if (!latest) {
+    if (state.product.artifactManifest?.localDir && currentVersion) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     sendJson(res, 500, { error: "Unable to fetch artifact manifest" });
     return;
   }
 
   if (currentVersion) {
     const updateAvailable = compareVersions(latest.version, currentVersion) > 0;
+    const dash = arch?.indexOf("-") ?? -1;
+    const [target, targetArch] =
+      arch && dash > 0
+        ? [arch.slice(0, dash), arch.slice(dash + 1)]
+        : ["crostini", arch ?? ""];
     analytics.log({
       ts: new Date().toISOString(),
       product: state.product.id,
       channel: state.channel,
       ip: getClientIp(req),
-      target: "crostini",
-      arch: arch ?? "",
+      target,
+      arch: targetArch,
       currentVersion,
       latestVersion: latest.version,
       updateAvailable,
@@ -365,6 +391,7 @@ async function handleArtifactManifestCheck(
   sendJson(res, 200, {
     schemaVersion: 1,
     version: latest.version,
+    ...(state.product.channels ? { channel: state.channel } : {}),
     publishedAt: latest.pub_date,
     manifest: latest.manifest,
     signature: latest.signature,
@@ -546,7 +573,11 @@ const server = http.createServer(async (req, res) => {
       [currentVersion] = routeArguments;
     } else if (routeArguments.length === 2) {
       [arch, currentVersion] = routeArguments;
-      if (arch !== "x86_64" && arch !== "aarch64") {
+      const validArch =
+        arch === "x86_64" ||
+        arch === "aarch64" ||
+        /^[a-z][a-z0-9_]{0,31}-[a-z0-9][a-z0-9_-]{0,63}$/.test(arch);
+      if (!validArch) {
         sendJson(res, 400, { error: "Invalid architecture" });
         return;
       }

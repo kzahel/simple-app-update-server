@@ -26,6 +26,8 @@ export interface ProductConfig {
   artifactManifest?: {
     manifestAsset: string;
     signatureAsset: string;
+    /** Optional local directory hosting `<localDir>/channels/<channel>/{manifestAsset,signatureAsset}` instead of GitHub Releases. */
+    localDir?: string;
   };
   /** Optional stable installer asset patterns, keyed by public platform id. */
   downloads?: Record<string, { asset: string }>;
@@ -67,6 +69,18 @@ export function validateProduct(p: unknown, label: string): ProductConfig {
       throw new Error(
         `${label}.artifactManifest: must contain manifestAsset and signatureAsset strings`,
       );
+    }
+    const localDir = (artifactManifest as Record<string, unknown>).localDir;
+    if (localDir !== undefined) {
+      if (
+        typeof localDir !== "string" ||
+        !path.isAbsolute(localDir) ||
+        localDir.split(/[\\/]/).includes("..")
+      ) {
+        throw new Error(
+          `${label}.artifactManifest.localDir: must be a clean absolute path`,
+        );
+      }
     }
     if ((p as Record<string, unknown>).tauriUpdates !== false) {
       throw new Error(
@@ -116,13 +130,13 @@ export function validateProduct(p: unknown, label: string): ProductConfig {
   }
   if (product.channels !== undefined) {
     if (
-      !product.tauriUpdates ||
+      (!product.tauriUpdates && !product.artifactManifest) ||
       !product.channels ||
       Array.isArray(product.channels) ||
       typeof product.channels !== "object"
     ) {
       throw new Error(
-        `${label}.channels: requires a Tauri product and a channel registry`,
+        `${label}.channels: requires a Tauri or artifactManifest product and a channel registry`,
       );
     }
     for (const [id, channel] of Object.entries(product.channels)) {
@@ -139,8 +153,13 @@ export function validateProduct(p: unknown, label: string): ProductConfig {
         (channel.automaticInstallTargets !== undefined &&
           (!Array.isArray(channel.automaticInstallTargets) ||
             channel.automaticInstallTargets.length > 32 ||
-            new Set(channel.automaticInstallTargets).size !== channel.automaticInstallTargets.length ||
-            channel.automaticInstallTargets.some(target => typeof target !== "string" || !/^[a-z][a-z0-9_]{0,31}-[a-z0-9][a-z0-9_-]{0,63}$/.test(target)))) ||
+            new Set(channel.automaticInstallTargets).size !==
+              channel.automaticInstallTargets.length ||
+            channel.automaticInstallTargets.some(
+              (target) =>
+                typeof target !== "string" ||
+                !/^[a-z][a-z0-9_]{0,31}-[a-z0-9][a-z0-9_-]{0,63}$/.test(target),
+            ))) ||
         (channel.requiredAsset !== undefined &&
           (typeof channel.requiredAsset !== "string" ||
             !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(channel.requiredAsset)))
