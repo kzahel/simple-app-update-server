@@ -386,10 +386,16 @@ export async function fetchArtifactManifestRelease(
   }
 
   const releases = (await response.json()) as GitHubRelease[];
-  const latestRelease = publicSemanticReleases(releases, product.tagPrefix)[0];
+  const rule = channelsFor(product)[channel];
+  if (!rule) throw new Error(`Unsupported channel ${product.id}/${channel}`);
+  const latestRelease = publicSemanticReleases(
+    releases,
+    rule.tagPrefix,
+    rule.releaseKind,
+  )[0];
   if (!latestRelease) return null;
 
-  const version = latestRelease.tag_name.slice(product.tagPrefix.length);
+  const version = latestRelease.tag_name.slice(rule.tagPrefix.length);
   const manifestAsset = latestRelease.assets.find(
     (asset) => asset.name === artifactManifest.manifestAsset,
   );
@@ -402,10 +408,21 @@ export async function fetchArtifactManifestRelease(
     fetchReleaseAsset(product, manifestAsset.browser_download_url),
     fetchReleaseAsset(product, signatureAsset.browser_download_url),
   ]);
+  let pub_date = latestRelease.published_at || new Date().toISOString();
+  try {
+    const parsed = JSON.parse(manifest.toString("utf8")) as {
+      publishedAt?: unknown;
+    };
+    if (typeof parsed.publishedAt === "string" && parsed.publishedAt.length > 0) {
+      pub_date = parsed.publishedAt;
+    }
+  } catch {
+    // Non-JSON manifest assets keep GitHub's release timestamp.
+  }
   return {
     latest: {
       version,
-      pub_date: latestRelease.published_at || new Date().toISOString(),
+      pub_date,
       manifest: manifest.toString("base64"),
       signature: signature.toString("base64"),
     },
